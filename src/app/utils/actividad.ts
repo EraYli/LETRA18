@@ -4,17 +4,32 @@ export interface DiaActividad {
   logs?: string[];
 }
 
+export interface HistorialActividad {
+  version: "v2";
+  semanas: Record<string, DiaActividad[]>;
+}
+
+// Función para obtener la fecha del lunes de una semana en formato YYYY-MM-DD
+export function getMondayString(d: Date | string): string {
+  const date = new Date(d);
+  const day = date.getDay() || 7; 
+  if (day !== 1) date.setHours(-24 * (day - 1));
+  
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const dom = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${dom}`;
+}
+
 export function actualizarActividadSemanal(
   actividadAnterior: any, 
   ultimaConexionISO: string | null,
   nuevoLog?: string
-): DiaActividad[] {
+): HistorialActividad {
   const hoy = new Date();
-  // 0 = Dom, 1 = Lun, 2 = Mar, 3 = Mié, 4 = Jue, 5 = Vie, 6 = Sáb
-  // Queremos el índice del arreglo: 0=Lun, 1=Mar, 2=Mié, 3=Jue, 4=Vie, 5=Sáb, 6=Dom
   const dayIndex = hoy.getDay() === 0 ? 6 : hoy.getDay() - 1;
 
-  const defaultSemana: DiaActividad[] = [
+  const defaultSemana = (): DiaActividad[] => [
     { day: "Lun", completed: 0, logs: [] },
     { day: "Mar", completed: 0, logs: [] },
     { day: "Mié", completed: 0, logs: [] },
@@ -24,47 +39,47 @@ export function actualizarActividadSemanal(
     { day: "Dom", completed: 0, logs: [] },
   ];
 
-  // Comprobar si hay que resetear la semana (si la última conexión fue en una semana anterior)
-  let esNuevaSemana = false;
-  if (ultimaConexionISO) {
-    const ultima = new Date(ultimaConexionISO);
-    
-    // Función para obtener el lunes de la semana de una fecha (a las 00:00:00)
-    const getMonday = (d: Date) => {
-      const copy = new Date(d);
-      const day = copy.getDay() || 7; 
-      if (day !== 1) copy.setHours(-24 * (day - 1));
-      copy.setHours(0, 0, 0, 0);
-      return copy.getTime();
+  const mondayStr = getMondayString(hoy);
+
+  let historial: HistorialActividad;
+
+  // Migración o inicialización
+  if (!actividadAnterior || !actividadAnterior.version || actividadAnterior.version !== "v2") {
+    historial = {
+      version: "v2",
+      semanas: {}
     };
     
-    if (getMonday(hoy) > getMonday(ultima)) {
-      esNuevaSemana = true;
+    // Si había datos viejos (v1), los guardamos en la semana de su última conexión
+    if (Array.isArray(actividadAnterior) && actividadAnterior.length === 7 && ultimaConexionISO) {
+      const ultimaMonday = getMondayString(ultimaConexionISO);
+      historial.semanas[ultimaMonday] = [...actividadAnterior.map((d: any) => ({ ...d }))];
     }
+  } else {
+    // Clonación profunda básica
+    historial = JSON.parse(JSON.stringify(actividadAnterior));
   }
 
-  // Validar si la actividad anterior es un arreglo válido de 7 elementos
-  const esValida = Array.isArray(actividadAnterior) && actividadAnterior.length === 7;
+  // Asegurarnos de que la semana actual exista
+  if (!historial.semanas[mondayStr]) {
+    historial.semanas[mondayStr] = defaultSemana();
+  }
 
-  // Si es nueva semana o los datos no son válidos, empezamos de cero
-  const nuevaActividad = (esNuevaSemana || !esValida) 
-    ? [...defaultSemana.map(d => ({ ...d }))] 
-    : [...actividadAnterior.map((d: any) => ({ ...d }))];
-
-  // Incrementamos la lección en el día actual
-  nuevaActividad[dayIndex].completed += 1;
+  // Modificamos el día de hoy
+  const semanaActual = historial.semanas[mondayStr];
+  semanaActual[dayIndex].completed += 1;
   
-  if (!nuevaActividad[dayIndex].logs) {
-    nuevaActividad[dayIndex].logs = [];
+  if (!semanaActual[dayIndex].logs) {
+    semanaActual[dayIndex].logs = [];
   }
   
   if (nuevoLog) {
-    nuevaActividad[dayIndex].logs!.push(nuevoLog);
-    // Limitar a los últimos 15 para no saturar la base de datos
-    if (nuevaActividad[dayIndex].logs!.length > 15) {
-      nuevaActividad[dayIndex].logs!.shift();
+    semanaActual[dayIndex].logs!.push(nuevoLog);
+    if (semanaActual[dayIndex].logs!.length > 15) {
+      semanaActual[dayIndex].logs!.shift();
     }
   }
 
-  return nuevaActividad;
+  return historial;
 }
+

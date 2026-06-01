@@ -1,9 +1,10 @@
 import { Link, useParams } from "react-router";
 import { useAuth } from "../../contexts/AuthContext";
 import { motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { supabase } from "../../../supabaseClient";
 import DinoLettersBg from "../../components/DinoLettersBg";
+import { getMondayString } from "../../utils/actividad";
 
 interface Progreso {
   letras_dominadas: string[];
@@ -25,6 +26,7 @@ interface Logro {
 
 interface Perfil {
   nombre_completo: string;
+  fecha_registro?: string;
 }
 
 export default function PanelProgreso() {
@@ -38,6 +40,9 @@ export default function PanelProgreso() {
   const [logros, setLogros] = useState<Logro[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState<{ day: string; logs?: string[]; completed: number } | null>(null);
+  const [semanasDesdeRegistro, setSemanasDesdeRegistro] = useState(1);
+  const [viewingWeekOffset, setViewingWeekOffset] = useState(0);
+  const [rawActividades, setRawActividades] = useState<any[]>([]);
 
   useEffect(() => {
     if (!targetId) return;
@@ -45,11 +50,33 @@ export default function PanelProgreso() {
     const fetchData = async () => {
       const { data: perfilData } = await supabase
         .from('perfiles')
-        .select('nombre_completo')
+        .select('nombre_completo, fecha_registro')
         .eq('id', targetId)
         .single();
 
-      if (perfilData) setPerfil(perfilData);
+      if (perfilData) {
+        setPerfil(perfilData);
+        if (perfilData.fecha_registro) {
+          const fechaReg = new Date(perfilData.fecha_registro);
+          const ahora = new Date();
+          
+          const getMonday = (d: Date) => {
+            const date = new Date(d);
+            const day = date.getDay() || 7; 
+            if (day !== 1) date.setHours(-24 * (day - 1));
+            date.setHours(0, 0, 0, 0);
+            return date;
+          };
+
+          const mondayReg = getMonday(fechaReg);
+          const mondayNow = getMonday(ahora);
+          
+          const msPorSemana = 1000 * 60 * 60 * 24 * 7;
+          const difMs = mondayNow.getTime() - mondayReg.getTime();
+          const semanas = Math.round(difMs / msPorSemana) + 1;
+          setSemanasDesdeRegistro(Math.max(1, semanas));
+        }
+      }
 
       const { data: modulos } = await supabase
         .from('modulos')
@@ -75,26 +102,7 @@ export default function PanelProgreso() {
         const completedLevelsDesafios = Math.max(0, nivelDesafios - 1);
         const porcentajeDesafios = Math.min(Math.round((completedLevelsDesafios / 3) * 100), 100);
 
-        const actividadSemanal = [
-          { day: "Lun", completed: 0, logs: [] as string[] },
-          { day: "Mar", completed: 0, logs: [] as string[] },
-          { day: "Mié", completed: 0, logs: [] as string[] },
-          { day: "Jue", completed: 0, logs: [] as string[] },
-          { day: "Vie", completed: 0, logs: [] as string[] },
-        ];
-
-        progresoData.forEach(p => {
-          if (p.actividad_semanal && Array.isArray(p.actividad_semanal)) {
-            p.actividad_semanal.forEach((act: any, i: number) => {
-              if (actividadSemanal[i]) {
-                actividadSemanal[i].completed += act.completed || 0;
-                if (act.logs && Array.isArray(act.logs)) {
-                  actividadSemanal[i].logs.push(...act.logs);
-                }
-              }
-            });
-          }
-        });
+        setRawActividades(progresoData.map(p => p.actividad_semanal));
 
         setProgreso({
           letras_dominadas: todasLetras,
@@ -102,24 +110,19 @@ export default function PanelProgreso() {
           puntuacion_total: puntuacionTotal,
           ultima_conexion: ultimaConexion,
           racha_dias: rachaMax,
-          actividad_semanal: actividadSemanal,
+          actividad_semanal: [],
           progreso_desafios: porcentajeDesafios,
           nivel_actual_desafios: nivelDesafios,
         });
       } else {
+        setRawActividades([]);
         setProgreso({
           letras_dominadas: [],
           nivel_actual: 1,
           puntuacion_total: 0,
           ultima_conexion: new Date().toISOString(),
           racha_dias: 0,
-          actividad_semanal: [
-            { day: "Lun", completed: 0, logs: [] },
-            { day: "Mar", completed: 0, logs: [] },
-            { day: "Mié", completed: 0, logs: [] },
-            { day: "Jue", completed: 0, logs: [] },
-            { day: "Vie", completed: 0, logs: [] },
-          ],
+          actividad_semanal: [],
           progreso_desafios: 0,
           nivel_actual_desafios: 1,
         });
@@ -139,6 +142,61 @@ export default function PanelProgreso() {
     fetchData();
   }, [targetId]);
 
+  const visibleActivity = useMemo(() => {
+    const base = [
+      { day: "Lun", completed: 0, logs: [] as string[] },
+      { day: "Mar", completed: 0, logs: [] as string[] },
+      { day: "Mié", completed: 0, logs: [] as string[] },
+      { day: "Jue", completed: 0, logs: [] as string[] },
+      { day: "Vie", completed: 0, logs: [] as string[] },
+    ];
+
+    rawActividades.forEach(act_sem => {
+      if (!act_sem) return;
+
+      let weekArray: any[] = [];
+      if (Array.isArray(act_sem)) {
+        if (viewingWeekOffset === 0) {
+          weekArray = act_sem;
+        }
+      } else if (act_sem.version === "v2" && act_sem.semanas) {
+        const targetDate = new Date();
+        targetDate.setDate(targetDate.getDate() - viewingWeekOffset * 7);
+        const targetMonday = getMondayString(targetDate);
+        weekArray = act_sem.semanas[targetMonday] || [];
+      }
+
+      weekArray.forEach((act: any, i: number) => {
+        if (base[i]) {
+          base[i].completed += act.completed || 0;
+          if (act.logs && Array.isArray(act.logs)) {
+            base[i].logs.push(...act.logs);
+          }
+        }
+      });
+    });
+
+    return base;
+  }, [rawActividades, viewingWeekOffset]);
+
+  const dateRangeString = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - viewingWeekOffset * 7);
+    
+    const day = d.getDay() || 7;
+    const monday = new Date(d);
+    monday.setDate(d.getDate() - day + 1);
+    
+    const friday = new Date(monday);
+    friday.setDate(monday.getDate() + 4);
+
+    const formatOptions: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short' };
+    const strMonday = monday.toLocaleDateString('es-ES', formatOptions).replace('.', '');
+    const strFriday = friday.toLocaleDateString('es-ES', formatOptions).replace('.', '');
+
+    return `${strMonday} - ${strFriday}`;
+  }, [viewingWeekOffset]);
+
   const alphabet = "ABCDEFGHIJKLMNÑOPQRSTUVWXYZ".split("");
   const learnedLetters = progreso?.letras_dominadas || [];
   const totalLetters = 27;
@@ -154,7 +212,7 @@ export default function PanelProgreso() {
     return "Maestro";
   };
 
-  const maxActivity = Math.max(...(progreso?.actividad_semanal || []).map(d => d.completed), 1);
+  const maxActivity = Math.max(...visibleActivity.map(d => d.completed), 1);
 
   if (loading) {
     return (
@@ -249,11 +307,11 @@ export default function PanelProgreso() {
 
         <div className="grid md:grid-cols-2 gap-6 md:gap-8 mb-6 md:mb-8">
           {/* Alphabet Progress */}
-          <div className="bg-white rounded-[20px] md:rounded-[24px] p-5 md:p-8 shadow-[0_4px_20px_rgba(107,33,168,0.08)]">
-            <h2 className="font-['Fredoka_One',cursive] text-[1.4rem] md:text-[1.8rem] text-[#3B0764] mb-4 md:mb-6">
+          <div className="bg-white rounded-[20px] md:rounded-[24px] p-4 md:p-5 shadow-[0_4px_20px_rgba(107,33,168,0.08)] flex flex-col h-full">
+            <h2 className="font-['Fredoka_One',cursive] text-[1.4rem] md:text-[1.6rem] text-[#3B0764] mb-3 md:mb-4">
               🔤 Alfabeto
             </h2>
-            <div className="grid grid-cols-5 sm:grid-cols-9 gap-1.5 md:gap-2">
+            <div className="grid grid-cols-5 sm:grid-cols-9 gap-1.5 md:gap-2 flex-1 place-content-center">
               {alphabet.map((letter) => {
                 const isLearned = learnedLetters.includes(letter);
                 return (
@@ -269,15 +327,15 @@ export default function PanelProgreso() {
                 );
               })}
             </div>
-            <p className="text-gray-600 font-semibold mt-4 text-[0.85rem] md:text-[1rem] text-center">
+            <p className="text-gray-600 font-semibold mt-4 text-[0.85rem] md:text-[1rem] text-center mt-auto">
               {learnedLetters.length} de {alphabet.length} letras dominadas
             </p>
           </div>
 
           {/* Desafíos de Ortografía Progress */}
-          <div className="bg-white rounded-[20px] md:rounded-[24px] p-5 md:p-8 shadow-[0_4px_20px_rgba(107,33,168,0.08)] flex flex-col justify-between">
+          <div className="bg-white rounded-[20px] md:rounded-[24px] p-4 md:p-5 shadow-[0_4px_20px_rgba(107,33,168,0.08)] flex flex-col justify-between h-full">
             <div>
-              <h2 className="font-['Fredoka_One',cursive] text-[1.4rem] md:text-[1.8rem] text-[#3B0764] mb-4 md:mb-6">
+              <h2 className="font-['Fredoka_One',cursive] text-[1.4rem] md:text-[1.6rem] text-[#3B0764] mb-3 md:mb-4">
                 ✍️ Desafíos de Ortografía
               </h2>
               <div className="flex flex-col gap-3 md:gap-4">
@@ -337,12 +395,34 @@ export default function PanelProgreso() {
 
         <div className="grid md:grid-cols-2 gap-6 md:gap-8 mb-6 md:mb-8">
           {/* Weekly Activity */}
-          <div className="bg-white rounded-[20px] md:rounded-[24px] p-5 md:p-8 shadow-[0_4px_20px_rgba(107,33,168,0.08)]">
-            <h2 className="font-['Fredoka_One',cursive] text-[1.4rem] md:text-[1.8rem] text-[#3B0764] mb-4 md:mb-6">
-              📅 Actividad semanal
-            </h2>
-            <div className="flex items-end justify-between gap-1 md:gap-2 h-[150px] md:h-[200px] mt-4">
-              {(progreso?.actividad_semanal || []).map((day, index) => (
+          <div className="bg-white rounded-[20px] md:rounded-[24px] p-4 md:p-5 shadow-[0_4px_20px_rgba(107,33,168,0.08)] flex flex-col h-full justify-between">
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between mb-3 md:mb-4 gap-3">
+              <h2 className="font-['Fredoka_One',cursive] text-[1.4rem] md:text-[1.6rem] text-[#3B0764] mb-0 text-center xl:text-left">
+                📅 Actividad semanal
+              </h2>
+              <div className="flex items-center justify-between gap-1 bg-[#FAF7F0] border-2 border-[#6B21A8] rounded-[18px] px-2 py-1.5 shadow-sm w-full max-w-[220px] mx-auto xl:mx-0">
+                <button 
+                  onClick={() => setViewingWeekOffset(prev => Math.min(semanasDesdeRegistro - 1, prev + 1))}
+                  disabled={viewingWeekOffset >= semanasDesdeRegistro - 1}
+                  className="w-7 h-7 flex shrink-0 items-center justify-center rounded-full text-[#6B21A8] hover:bg-[#6B21A8] hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#6B21A8] transition-colors"
+                >
+                  ◀
+                </button>
+                <span className="text-[#6B21A8] font-bold text-[0.8rem] md:text-[0.9rem] px-1 w-full text-center flex flex-col justify-center">
+                  <span>Semana {semanasDesdeRegistro - viewingWeekOffset} {viewingWeekOffset === 0 && "(Actual)"}</span>
+                  <span className="text-[0.65rem] opacity-80 font-medium leading-tight mt-0.5">{dateRangeString}</span>
+                </span>
+                <button 
+                  onClick={() => setViewingWeekOffset(prev => Math.max(0, prev - 1))}
+                  disabled={viewingWeekOffset === 0}
+                  className="w-7 h-7 flex shrink-0 items-center justify-center rounded-full text-[#6B21A8] hover:bg-[#6B21A8] hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#6B21A8] transition-colors"
+                >
+                  ▶
+                </button>
+              </div>
+            </div>
+            <div className="flex items-end justify-between gap-1 md:gap-2 h-[120px] md:h-[150px] mt-2">
+              {visibleActivity.map((day, index) => (
                 <div key={index} className="flex-1 flex flex-col items-center gap-1.5 md:gap-2 relative h-full justify-end">
                   <motion.div
                     initial={{ height: 0 }}
@@ -361,23 +441,23 @@ export default function PanelProgreso() {
               ))}
             </div>
             <p className="text-gray-600 font-semibold mt-5 md:mt-6 text-[0.85rem] md:text-[1rem] text-center">
-              Total de lecciones: {(progreso?.actividad_semanal || []).reduce((sum, d) => sum + d.completed, 0)}
+              Total de lecciones: {visibleActivity.reduce((sum, d) => sum + d.completed, 0)}
             </p>
           </div>
 
           {/* Logros */}
-          <div className="bg-white rounded-[20px] md:rounded-[24px] p-5 md:p-8 shadow-[0_4px_20px_rgba(107,33,168,0.08)]">
-            <h2 className="font-['Fredoka_One',cursive] text-[1.4rem] md:text-[1.8rem] text-[#3B0764] mb-4 md:mb-6">
+          <div className="bg-white rounded-[20px] md:rounded-[24px] p-4 md:p-5 shadow-[0_4px_20px_rgba(107,33,168,0.08)] flex flex-col h-full">
+            <h2 className="font-['Fredoka_One',cursive] text-[1.4rem] md:text-[1.6rem] text-[#3B0764] mb-3 md:mb-4">
               🏅 Medallas y logros
             </h2>
             {logros.length === 0 ? (
-              <div className="text-center py-6 md:py-8">
+              <div className="text-center py-6 md:py-8 flex-1 flex flex-col justify-center">
                 <p className="text-[2.5rem] md:text-[3rem] mb-3 md:mb-4">🎯</p>
                 <p className="font-bold text-gray-600 text-[0.95rem] md:text-[1rem]">Aún no hay logros</p>
                 <p className="text-gray-500 mt-1 md:mt-2 text-[0.85rem] md:text-[1rem]">¡Sigue practicando para ganar medallas!</p>
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-3 md:gap-4 max-h-[220px] overflow-y-auto pr-1 md:pr-2">
+              <div className="grid grid-cols-2 gap-2 flex-1 overflow-y-auto pr-2" style={{ minHeight: '260px', maxHeight: '270px' }}>
                 {logros.map((logro, index) => {
                   const LOGROS_MAP: Record<string, { title: string; icon: string }> = {
                     "¡Primera letra aprendida!": { title: "¡Cascarón Roto!", icon: "🥚" },
@@ -395,13 +475,13 @@ export default function PanelProgreso() {
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ delay: index * 0.1 }}
                       whileHover={{ scale: 1.05 }}
-                      className="bg-gradient-to-br from-[#FAF7F0] to-[#e9d5ff] rounded-[16px] p-3 md:p-4 text-center hover:shadow-md transition-all flex flex-col justify-center"
+                      className="bg-gradient-to-br from-[#FAF7F0] to-[#e9d5ff] rounded-[14px] p-2 text-center hover:shadow-md transition-all flex flex-col justify-center min-h-[75px]"
                     >
-                      <div className="text-[1.8rem] md:text-[2.2rem] mb-1.5 md:mb-2">{mapped.icon}</div>
-                      <h3 className="font-['Fredoka_One',cursive] text-[0.8rem] md:text-[0.95rem] text-[#6B21A8] mb-0.5 md:mb-1 line-clamp-2 leading-tight min-h-[2.5em] flex items-center justify-center">{mapped.title}</h3>
-                      <p className="text-[0.65rem] md:text-[0.75rem] text-gray-500 font-semibold mt-1">
-                        {new Date(logro.fecha_ganado).toLocaleDateString('es-MX')}
-                      </p>
+                      <div className="text-[1.5rem] md:text-[1.8rem] mb-0.5">{mapped.icon}</div>
+                      <div className="font-bold text-[#6B21A8] text-[0.65rem] md:text-[0.7rem] leading-tight mb-0.5 break-words px-1">{mapped.title}</div>
+                      <div className="text-[0.55rem] md:text-[0.6rem] text-gray-500 font-medium mt-auto">
+                        {new Date(logro.fecha_ganado).toLocaleDateString('es-ES')}
+                      </div>
                     </motion.div>
                   );
                 })}
